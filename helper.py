@@ -35,12 +35,10 @@ def get_db_connection():
   return engine
 
 
-
-# get database,schema,table name from sql query
-def extract_database_schema_and_table(sql: str):
+def extract_database_schema_and_table(sql: str, default_db="dev", default_schema="platinum"):
     """
     Returns a list of tuples (database, schema, table) for all FROM/JOIN/INTO/UPDATE occurrences.
-    Missing parts are returned as None.
+    Missing parts are replaced with defaults.
     """
     parsed = sqlparse.parse(sql)
     results = []
@@ -51,9 +49,9 @@ def extract_database_schema_and_table(sql: str):
             if from_seen:
                 if isinstance(token, IdentifierList):
                     for identifier in token.get_identifiers():
-                        results.append(parse_identifier(identifier))
+                        results.append(parse_identifier(identifier, default_db, default_schema))
                 elif isinstance(token, Identifier):
-                    results.append(parse_identifier(token))
+                    results.append(parse_identifier(token, default_db, default_schema))
                 elif token.ttype is Keyword:
                     # reached next clause
                     from_seen = False
@@ -69,22 +67,24 @@ def normalize(part: str):
         return part[1:-1]
     return part
 
-def parse_identifier(identifier: Identifier):
-    """Return (database, schema, table) or (None, schema, table) or (None, None, table)."""
+def parse_identifier(identifier: Identifier, default_db, default_schema):
+    """Return (database, schema, table) with defaults if missing."""
     s = identifier.value
     m = IDENT_RE.match(s)
     if not m:
         return (None, None, None)
     full = m.group('name')
-    parts = full.split('.')
-    parts = [normalize(p) for p in parts]
+    parts = [normalize(p) for p in full.split(".")]
     if len(parts) == 3:
         return parts[0], parts[1], parts[2]
-    if len(parts) == 2:
-        return None, parts[0], parts[1]
-    if len(parts) == 1:
-        return None, None, parts[0]
-    return (None, None, None)
+    elif len(parts) == 2:
+        # schema.table → use default_db
+        return default_db, parts[0], parts[1]
+    elif len(parts) == 1:
+        # table only → use default_db + default_schema
+        return default_db, default_schema, parts[0]
+    else:
+        return (None, None, None)
 
 # Example usage:
 #queries = [

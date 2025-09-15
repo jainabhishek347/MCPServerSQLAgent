@@ -1,6 +1,7 @@
 from server import mcp, schemas
 from typing import Dict, List
 from sqlalchemy import text
+import re
 from helper import extract_database_schema_and_table, get_db_connection
 import os
 import json
@@ -28,45 +29,57 @@ def get_tables_schema(tables:list) -> Dict:
 
 @mcp.tool(name="run_sql_query")
 def run_sql_query(query:str) -> Dict:
-  '''
+    '''
   Runs given sql query on redshift and returns the result.
   Args:
     query: sql querystring to execute
   Returns:
     Dictionary contianing sql query result.
   '''
-  # Block query with blacklisted keywords
-  blacklisted_keywords = ['INSERT', 'DROP', 'DELETE', 'TRUNCATE', 'ALTER', 'CREATE']
-  sql = query.upper().strip()
-  for keyword in blacklisted_keywords:
-    if keyword in sql and not sql.startswith('SELECT'):
-      return {"error": f"Query contains blacklisted keyword: {keyword}"}
-  
-  # Check if select statement is not using any table outside permitted list
-  if sql.startswith('SELECT'):
-    database,schema, table =extract_database_schema_and_table(sql)[0]
-    with open("sql_permitted_tables.json") as f:
-      data = json.load(f)
-  
-    if not database is None and data['database'].upper() != database:
-        return {"error": f"Database {database} access denied"}
-    if data['schema'].upper() != schema:
-        return {"error": f"Schema {schema} access denied in database"}
-    if not table in [t.upper() for t in list(schemas.keys())]:
-        return {"error": f"Table {table} access denied in schema {schema}"}      
+    DEFAULT_DATABASE = "dev"
+    DEFAULT_SCHEMA = "platinum"
 
-  # run query
-  engine = get_db_connection()
-  if not sql:
-      return {"error": "No SQL provided"}
+    # Block dangerous keywords
+    blacklisted_keywords = ['INSERT', 'DROP', 'DELETE', 'TRUNCATE', 'ALTER', 'CREATE']
+    sql = query.strip()
+    for keyword in blacklisted_keywords:
+        if keyword in sql.upper() and not sql.upper().startswith('SELECT'):
+            return {"error": f"Query contains blacklisted keyword: {keyword}"}
 
-  try:
-      with engine.connect() as conn:
-          result = conn.execute(text(sql))
-          rows = [list(row) for row in result.fetchall()]
-      return {"rows": rows}
-  except Exception as e:
-      return {"error": str(e)}
+    # Only handle SELECT queries
+    if sql.upper().startswith("SELECT"):
+        tables = extract_database_schema_and_table(sql, DEFAULT_DATABASE, DEFAULT_SCHEMA)
+        with open("sql_permitted_tables.json") as f:
+            data = json.load(f)
+
+        for database, schema, table in tables:
+            # ✅ Always rewrite query with fully qualified name
+            fully_qualified = f"{database}.{schema}.{table}"
+
+            # Replace bare table name with fully qualified one (only if not already qualified)
+            pattern = rf"\b{table}\b(?!\.)"
+            sql = re.sub(pattern, fully_qualified, sql, flags=re.IGNORECASE)
+
+            # ✅ Permission checks
+            if data['database'].upper() != database.upper():
+                return {"error": f"Database {database} access denied"}
+            if data['schema'].upper() != schema.upper():
+                return {"error": f"Schema {schema} access denied in database"}
+            if table.upper() not in [t.upper() for t in schemas.keys()]:
+                return {"error": f"Table {table} access denied in schema {schema}"}
+
+    # Run query
+    engine = get_db_connection()
+    if not sql:
+        return {"error": "No SQL provided"}
+
+    try:
+        with engine.connect() as conn:
+            result = conn.execute(text(sql))
+            rows = [list(row) for row in result.fetchall()]
+        return {"rows": rows}
+    except Exception as e:
+        return {"error": str(e)}
 
 @mcp.tool(name="sql_query_optimizer")
 def sql_query_optimizer(query: str) -> Dict:
